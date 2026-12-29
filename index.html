@@ -1,65 +1,35 @@
-<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>聲音監測站 · BMduino</title>
+<!doctype html><html lang="zh-Hant"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>環境噪音｜遠端監測</title>
 <style>
-*{box-sizing:border-box}body{background:#eff3f5;color:#152f39;font:15px/1.6 "Microsoft JhengHei",sans-serif;margin:0}main{max-width:1030px;margin:auto;padding:4vh 20px}header,.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}b{font-size:17px}small,.muted{color:#536e78}h1{font-size:clamp(26px,4vw,38px);margin:26px 0 0}p{margin:5px 0 18px}button{border:1px solid #cedcde;background:white;color:#18454b;border-radius:10px;padding:11px 17px;cursor:pointer;font:inherit;font-weight:bold}button:hover{filter:brightness(.95)}button:disabled{opacity:.5;cursor:default}#connect{background:#006e64;color:white;border:none}section,article{padding:24px;border-radius:18px;background:white;border:1px solid #dce6e7}section{margin:16px 0} .grid{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:14px}article:first-child{background:#103841;color:#fff}strong{font:600 46px/1.5 Arial;display:block;font-variant-numeric:tabular-nums}#light{display:inline-block;width:12px;height:12px;border-radius:50%;background:#aab9bc;margin-right:8px}#hint{background:#e1ebee;border-radius:10px;padding:12px 16px}canvas{width:100%;height:250px;display:block;margin-top:18px}#raw{overflow-wrap:anywhere;font:14px monospace}summary{cursor:pointer;font-weight:bold}li{margin:8px 0}.blink{animation:pulse .5s infinite}@keyframes pulse{50%{opacity:.15}}@media(max-width:650px){.grid{grid-template-columns:1fr 1fr}.grid article:first-child{grid-column:span 2}article,section{padding:16px}strong{font-size:36px}}
-</style>
-<main><header><b>▥BMduino<span class="muted">/聲音監測站</span></b><button id="connect">連接 BMduino</button></header>
-<h1>環境噪音即時監測</h1><p class="muted">BMV23M001·USB 115200·相對振幅 ADC，非分貝</p>
-<p id="hint" role="status">先關閉 Arduino IDE 的序列埠監控窗和繪圖器，再按右上方按鈕選擇開發板的 COM 埠。</p>
-<div class="grid"><article>目前振幅<strong id="now">—</strong><span id="light"></span><span id="state">等待資料</span></article><article>近 60 秒最高值<strong id="peak">—</strong><small>警示門檻 ≥ 150</small></article><article>近 60 秒平均值<strong id="avg">—</strong><small id="count">0 筆有效讀值</small></article></div>
-<section><div class="row"><b>近 60 秒振幅</b><span style="color:#b8532e">┄門檻 150</span></div><canvas id="plot"></canvas><div class="row"><small>最近一行序列資料</small><span id="raw">尚未收到</span></div></section>
-<div class="row"><small>保留最近 100,000 筆有效讀值，關閉網頁前請匯出。</small><div><button id="clear">清除紀錄</button> <button disabled id="save">匯出 CSV</button></div></div>
-<section><details><summary>連線方式與燈號說明</summary><ol><li>在 Windows 使用 Chrome 或 Edge 開啟此檔。關閉其他占用 COM 埠的程式，選擇拔掉 USB 時消失、接回後出現的埠。</li><li>板子須持續輸出含 Noise Value 的文字。若沒有資料，按一下 RESET，或斷線後重新選擇正確的 COM 埠。</li><li>網頁從收到的數值判斷。達 150 亮紅燈，最後一次超標後維持約 2 秒。連續超標 3 秒閃爍。舊版實體燈可能提早熄滅。</li><li>所有資料只在本頁處理。重新燒錄前請先斷開連線。CSV 時間使用 UTC。</li></ol></details></section>
-</main><script>
-const $=id=>document.getElementById(id),hint=s=>$('hint').textContent=s;
-let port,reader,active=false,historyData=[],recent=[],last=0,start=null,high=-Infinity,alarm=false,opened=0,received=0,problem='';
-function reset(){last=0;start=null;high=-Infinity;alarm=false}
-function parse(line){const match=line.match(/Noise\s*Value\s*:\s*(\d+)/i);return match?Number(match[1]):null}
-function processLine(line,t=Date.now()){
- if(!line)return;
- received=t;$('raw').textContent=line.slice(0,180);
- let v=parse(line);
- if(v===0||/sensor error|communication fail/i.test(line)){reset();problem='感測器讀取失敗，請確認 I2C 接線。';return}
- if(v===null)return;
- problem='';if(t-last>2000)reset();last=t;
- if(t-high>=2000)alarm=false;
- if(v>=150){if(start===null)start=t;high=t;if(t-start>=3000)alarm=true}else start=null;
- const status=alarm?'WARNING':t-high<2000?'RED':'GREEN';
- const p={t,v,status};recent.push(p);historyData.push(p);if(historyData.length>100000)historyData.shift();
- $('save').disabled=false;
-}
-async function stop(){active=false;$('connect').disabled=true;try{await reader?.cancel()}catch{}}
-$('connect').onclick=async()=>{
- if(active)return stop();
- $('connect').disabled=true;let message='已斷開連線。';
- try{
- port=await navigator.serial.requestPort();await port.open({baudRate:115200});
- active=true;opened=Date.now();received=0;problem='';reset();$('raw').textContent='尚未收到';
- $('connect').textContent='斷開連線';$('connect').disabled=false;
- const decoder=new TextDecoder();let buf='';
- reader=port.readable.getReader();
- while(active){const {value,done}=await reader.read();if(done)break;
- buf+=decoder.decode(value,{stream:true});const lines=buf.split(/[\r\n]+/);buf=lines.pop().slice(-512);
- for(const l of lines)processLine(l.trim())}
- }catch(e){message=e.name==='NotFoundError'?'已取消選擇。':'無法讀取 COM 埠。請關閉序列監控窗、繪圖器及其他占用程式，再重新連接。 '+e.message}
- finally{active=false;reset();reader?.releaseLock();reader=null;try{await port?.close()}catch{}port=null;$('connect').disabled=false;$('connect').textContent='連接 BMduino';hint(message)}
-};
-if(!navigator.serial){hint('此瀏覽器不支援序列通訊。請下載檔案後用電腦版 Chrome 或 Edge 開啟。');$('connect').disabled=true}
-$('clear').onclick=()=>{if(historyData.length&&!confirm('清除本頁的所有監測紀錄？'))return;historyData=[];recent=[];reset();$('save').disabled=true;$('raw').textContent='—'};
-$('save').onclick=()=>{let csv='Time_UTC,Noise_ADC,Web_Status\r\n'+historyData.map(p=>[new Date(p.t).toISOString(),p.v,p.status].join(',')).join('\r\n');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='BMduino_'+Date.now()+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)};
+body{max-width:860px;margin:auto;padding:24px 16px;font:16px/1.6 system-ui;color:#173749;background:#edf3f5}section,article,form{padding:18px;background:white;border-radius:16px;margin:10px 0}input,button{box-sizing:border-box;padding:11px;border-radius:8px;border:1px solid #bbced0;font-size:16px;width:100%}button{background:#00756a;color:white;cursor:pointer}form,main{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}form{align-items:end}button{grid-column:1/-1}h1{margin:0;font-size:28px}main article{margin:0}b{display:block;font-size:26px}#status{background:#123d49;color:white}small{color:#577182}canvas{width:100%;height:210px}a{color:#00685a}label{min-width:0}
+</style><small>BMduino/ThingSpeak</small><h1>環境噪音遠端監測</h1>
+<form id="form"><label>Channel ID<input id="id" required pattern="[0-9]+" inputmode="numeric"></label><label>Read API Key<input id="key" type="password" placeholder="公開頻道可留空" autocomplete="off"></label><button>開始監測</button></form>
+<small>僅輸入讀取金鑰。每 20 秒查詢一次，關閉頁面後不保留金鑰。</small>
+<section id="status" role="status">等待連線</section><main></main>
+<section>最近 60 筆振幅<small>綠線為當前值，橘線為區間最高值</small><canvas></canvas><small>橫軸由舊到新，按紀錄順序排列。單位為 ADC，非分貝。累計次數會在板子重新啟動後歸零。</small></section>
+<script>
+const el=s=>document.querySelector(s);let timer,seq=0,rows=[];
 function draw(){
- const t=Date.now();while(recent.length&&recent[0].t<t-60000)recent.shift();
- const n=recent.length,live=active&&last&&t-last<2000&&n,peak=recent.reduce((a,p)=>Math.max(a,p.v),0);
- if(active)hint(problem||(live?'已連線，正在接收聲音資料。':t-opened<3500?'已開啟 COM 埠，等待讀值…':t-received<2000?'收到文字，但找不到 Noise Value。請檢查下方序列資料。':'目前收不到讀值。請按 RESET 或重新選擇 COM 埠。'));
- $('now').textContent=live?recent[n-1].v:'—';$('peak').textContent=n?peak:'—';$('avg').textContent=n?(recent.reduce((s,p)=>s+p.v,0)/n).toFixed(1):'—';$('count').textContent=n+' 筆有效讀值';
- const red=t-high<2000;
- $('light').style.background=!live?'#aab9bc':red?'#ff6858':'#54e6ac';$('light').className=live&&red&&alarm?'blink':'';
- $('state').textContent=!live?'等待有效資料':red?(alarm?'持續超標警示':recent[n-1].v>=150?'噪音超標':'紅燈延時'):'正常';
- const c=$('plot'),w=c.clientWidth,h=c.clientHeight,d=devicePixelRatio||1;c.width=w*d;c.height=h*d;const g=c.getContext('2d');g.scale(d,d);
- const top=Math.max(300,Math.ceil(peak/100)*100),x=a=>40+(w-58)*(1-(t-a)/60000),y=v=>h-30-(h-46)*v/top;
- g.font='12px Arial';g.fillStyle='#607985';for(let i=0;i<=4;i++){let v=top*i/4;g.fillText(v,2,y(v)+4);g.fillRect(40,y(v),w-58,.3);g.fillText(i===4?'現在':'−'+(60-i*15)+'s',x(t-60000+i*15000)-14,h-5)}
- g.strokeStyle='#ce6339';g.setLineDash([6,5]);g.beginPath();g.moveTo(40,y(150));g.lineTo(w-18,y(150));g.stroke();g.setLineDash([]);
- g.strokeStyle='#00857b';g.lineWidth=2;g.beginPath();let prev=0;for(const p of recent){if(p.t-prev>2000)g.moveTo(x(p.t),y(p.v));else g.lineTo(x(p.t),y(p.v));prev=p.t}g.stroke();
- if(!n){g.textAlign='center';g.fillText('連接後，拍手看看振幅變化',w/2,h*.32)}
+let c=el('canvas'),w=c.clientWidth,h=c.clientHeight,d=devicePixelRatio||1;c.width=w*d;c.height=h*d;let g=c.getContext('2d');g.scale(d,d);
+let max=Math.max(200,...rows.map(r=>+r.field2||0)),y=v=>h-14-v*(h-35)/max;
+for(let v of [0,150,max]){g.fillStyle='#547181';g.fillText(v,0,y(v)+3);g.fillRect(36,y(v),w-40,.4)}
+for(let k of [2,1]){g.beginPath();g.lineWidth=2;g.strokeStyle=g.fillStyle=k===1?'#00796c':'#db7839';rows.forEach((r,i)=>{let x=36+(w-42)*i/Math.max(1,rows.length-1),a=y(+r['field'+k]);g.lineTo(x,a);g.fillRect(x-2,a-2,4,4)});g.stroke()}
 }
-draw();setInterval(draw,200);
+window.onresize=draw;
+el('form').onsubmit=e=>{
+ e.preventDefault();clearInterval(timer);let generation=++seq;
+ const url=new URL('https://api.thingspeak.com/channels/'+el('#id').value+'/feeds.json');url.searchParams.set('results','60');if(el('#key').value.trim())url.searchParams.set('api_key',el('#key').value.trim());
+ const status=el('#status');status.textContent='查詢中…';el('main').replaceChildren();rows=[];draw();
+ async function refresh(){
+ try{
+ let res=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(12000)});if(!res.ok)throw Error();
+ let data=await res.json();if(generation!==seq)return;if(!data.feeds)throw Error();rows=data.feeds;draw();let r=rows.at(-1);
+ if(!r){status.textContent='頻道尚無資料，請確認序列監控窗收到 Entry ID。';return}
+ let dt=new Date(r.created_at),age=(Date.now()-dt)/1000;
+ status.textContent=(age>65?'資料已過期，請檢查設備或網路。以下為上次紀錄。':'最近收到資料')+''+dt.toLocaleString('zh-TW');
+ let vals=[r.field1,r.field2,r.field3,['綠燈','紅燈','紅燈閃爍'][r.field4],r.field5,{'0':'無','1':'有'}[r.field6]];
+ el('main').replaceChildren();['當前振幅','20 秒最高','20 秒平均','上傳時燈號','累計超標次數','20 秒內持續警示'].forEach((name,i)=>{let a=document.createElement('article'),b=document.createElement('b');a.textContent=name;b.textContent=vals[i]??'—';a.append(b);el('main').append(a)})
+ }catch(err){if(generation===seq)status.textContent='查詢失敗，請確認網路、Channel ID 和 Read API Key。已顯示的資料為舊紀錄。'}
+ }
+ refresh();timer=setInterval(refresh,20000);
+}
 </script></html>
